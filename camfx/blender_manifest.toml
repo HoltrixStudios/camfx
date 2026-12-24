@@ -1,0 +1,24 @@
+schema_version = "1.0.0"
+
+id = "camfx"
+version = "1.0.0"
+name = "CamFX"
+tagline = "Camera presets, focus, exposure and one-click camera moves"
+maintainer = "Polyember"
+type = "add-on"
+website = "https://polyember.com"
+
+tags = ["Camera", "Animation", "Compositing"]
+blender_version_min = "5.0.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[build]
+paths_exclude_pattern = [
+  "__pycache__/",
+  "/.git/",
+  "/*.zip",
+  "*.pyc",
+  "*.blend1",
+  "*.bak",
+  ".DS_Store",
+]
