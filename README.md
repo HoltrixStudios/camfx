@@ -34,7 +34,7 @@ Remove puts your camera back the way it was.
 
 ## Good to know
 
-Needs Blender 5.0 or newer. Free, nothing locked, for personal and commercial work. License: GPL 3.0 or later.
+Needs Blender 5.0 or newer. Free. License: GPL 3.0 or later.
 
 The camera names only say which camera a preset is modelled on. CamFX is not made or endorsed by those brands.
 
