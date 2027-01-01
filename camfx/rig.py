@@ -11,7 +11,7 @@ import json
 import math
 import bpy
 from mathutils import Matrix, Vector
-from . import moves, optics, space
+from . import curves, moves, optics, space
 from .cameras import CAMERAS
 
 TAG = "cfx"
@@ -57,15 +57,7 @@ def animated(idb, path):
         return True
     strips = [(ad.action, getattr(ad, "action_slot", None))]
     strips += [(s.action, getattr(s, "action_slot", None)) for t in ad.nla_tracks if not t.mute for s in t.strips if s.action]
-    return any(fc.data_path == path for act, slot in strips if act and slot for fc in curves_of(act, slot))
-
-
-def curves_of(action, slot):
-    for layer in action.layers:
-        for strip in layer.strips:
-            bag = strip.channelbag(slot)
-            if bag:
-                yield from bag.fcurves
+    return any(fc.data_path == path for act, slot in strips if act for fc in curves.of(act, slot))
 
 
 def num(k, name):
@@ -278,7 +270,7 @@ def mirror(cam):
     theirs = list(w.constraints)
     a, b = cam.animation_data, w.animation_data
     if ([c.type for c in mine] != [c.type for c in theirs] or cam.parent != w.parent or bool(a) != bool(b)
-            or (a and (a.action != b.action or a.action_slot != b.action_slot or len(a.drivers) != len(b.drivers)
+            or (a and (a.action != b.action or getattr(a, "action_slot", None) != getattr(b, "action_slot", None) or len(a.drivers) != len(b.drivers)
                        or len(a.nla_tracks) != len(b.nla_tracks)))):
         make_twin(cam, w.data)
         return True
@@ -697,14 +689,12 @@ def write_curves(cam, scene):
         import numpy as np
         act = ad.action
         for name in moves.CHANNELS + ("fp",):
-            fc = act.fcurve_ensure_for_datablock(k, f'["{name}"]') if name in out else None
+            fc = curves.ensure(act, k, f'["{name}"]') if name in out else None
             if fc is None:
-                for layer in act.layers:
-                    for strip in layer.strips:
-                        for bag in strip.channelbags:
-                            old = bag.fcurves.find(f'["{name}"]')
-                            if old:
-                                bag.fcurves.remove(old)
+                for some in curves.lists(act):
+                    old = some.find(f'["{name}"]')
+                    if old:
+                        some.remove(old)
                 k[name] = 0.0
                 continue
             f, v = out[name]

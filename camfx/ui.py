@@ -187,7 +187,7 @@ class CAMFX_PT_link(_Side, bpy.types.Panel):
     bl_options = {"HIDE_HEADER"}
 
     def draw(self, _context):
-        self.layout.operator("wm.url_open", text="More add-ons", icon="URL").url = "https://polyember.com"
+        self.layout.operator("wm.url_open", text="More add-ons", icon="URL").url = "https://polyember.com/?s=addon-camfx-site#addons"
 
 
 class CAMFX_UL_moves(bpy.types.UIList):

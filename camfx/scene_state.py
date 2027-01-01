@@ -2,12 +2,13 @@
 """Scene settings CamFX changes, with the user's own value kept beside each one."""
 import json
 import bpy
-from . import look, optics
+from . import look, older, optics
 from .rig import animated, is_live
 
 PATHS = ("render.resolution_x", "render.resolution_y", "render.use_motion_blur", "render.motion_blur_shutter",
          "view_settings.exposure", "view_settings.use_white_balance", "view_settings.white_balance_temperature",
          "render.use_compositing")
+ABSENT = PATHS[5:7] if older.own_warmth() else ()       # Blender 4.2 has no white balance: there the look does it
 
 
 def _get(scene, path):
@@ -50,7 +51,7 @@ def write(scene, wants):
     saved = _saved(scene)
     size, _ = user_size(scene)
     mine = {PATHS[0]: size[0], PATHS[1]: size[1]}
-    for path in PATHS:
+    for path in [p for p in PATHS if p not in ABSENT]:
         base = mine.get(path, own(scene, path, saved))
         new = wants.get(path, base)
         if animated(scene, path):
@@ -95,9 +96,9 @@ def apply(cam, scene, ratio):
         wants[PATHS[3]] = max(0.01, fps / shutter(fx, fps))
     if not fx.keep_brightness:
         wants[PATHS[4]] = max(-32.0, min(32.0, own(scene, PATHS[4]) + optics.stops(fx.fstop, fx.iso, shutter(fx, fps), fx.fstop0, fx.iso0, shutter(fx, fps, True))))
-    if fx.own_warmth:
+    if fx.own_warmth and not ABSENT:
         wants[PATHS[5]], wants[PATHS[6]] = True, fx.warmth
-    if wants_look(fx):
+    if wants_look(fx) or warms(fx):
         wants[PATHS[7]] = True
     write(scene, wants)
 
@@ -112,6 +113,10 @@ def wants_look(fx):
     return fx.on and not fx.lens_only and any(abs(a - b) > 1e-6 for a, b in zip(look.values(fx), look.NEUTRAL))
 
 
+def warms(fx):
+    return bool(ABSENT) and fx.on and fx.own_warmth
+
+
 def _cuts(scene):
     """(first frame, camera) for every camera marker, or just the scene camera."""
     marks = sorted((m.frame, m.camera) for m in scene.timeline_markers if m.camera) if any(m.camera for m in scene.timeline_markers) else []
@@ -120,15 +125,18 @@ def _cuts(scene):
 
 def sync_look(scene):
     """Puts the look in the compositor, follows the camera cuts, or takes it out when nobody uses it."""
-    if not any(wants_look(o.camfx) for o in live_cams(scene)):
+    if not any(wants_look(o.camfx) or warms(o.camfx) for o in live_cams(scene)):
         look.take_out(scene)
         return ""
     problem = look.put_in(scene)
     if not problem:
-        rows = []
+        rows, warm = [], ()
+        if ABSENT:
+            first = scene.objects.get(scene.camfx.owner)
+            warm = older.warmth(first.camfx.warmth) if first and warms(first.camfx) else older.SAME
         for frame, cam in _cuts(scene):
             ok = is_live(cam) and wants_look(cam.camfx)
-            rows.append((frame, look.values(cam.camfx) if ok else look.NEUTRAL))
+            rows.append((frame, (look.values(cam.camfx) if ok else look.NEUTRAL[:look.COUNT]) + warm))
         look.write(scene, rows)
     if scene.camfx.note != problem:
         scene.camfx.note = problem

@@ -5,14 +5,17 @@ Inside the group every number is read from a hidden object that belongs to the s
 several cameras, and a cut on the timeline changes the look on the same frame."""
 import math
 import bpy
+from . import curves, older
+from .maker import HOST, SPEED, TAG, Maker, path
 
-TAG = "cfx"
 GROUP = "CamFX Look"
-HOST = "cfx_look"
 TAPE_LINES = 240.0          # a home tape holds about this many lines from top to bottom
 NAMES = ("bend", "fringe", "soft", "crisp", "edges", "contrast", "saturation", "red", "green", "blue", "fade", "grain", "grain_size",
          "grain_color", "smear", "tape")
 NEUTRAL = (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0018, 0.3, 0.0, 0.0)
+COUNT = len(NAMES)
+if older.own_warmth():
+    NAMES, NEUTRAL = NAMES + older.WARMTH, NEUTRAL + older.SAME
 
 
 def values(fx):
@@ -24,79 +27,12 @@ def values(fx):
 
 
 # ---------------------------------------------------------------- the node group
-class _Maker:
-    def __init__(self, tree):
-        self.t, self.x = tree, 0
-
-    def node(self, kind, label="", **props):
-        n = self.t.nodes.new(kind)
-        n.location = (self.x % 2400, -260 * (self.x // 2400))
-        n.label = label
-        self.x += 190
-        for k, v in props.items():
-            setattr(n, k, v)
-        return n
-
-    def put(self, sock, v):
-        if isinstance(v, bpy.types.NodeSocket):
-            self.t.links.new(v, sock)
-        else:
-            sock.default_value = v
-
-    def math(self, op, a, b=None, c=None):
-        n = self.node("ShaderNodeMath", operation=op)
-        for i, v in enumerate((a, b, c)):
-            if v is not None:
-                self.put(n.inputs[i], v)
-        return n.outputs[0]
-
-    def vec(self, op, a, b=None, scale=None):
-        n = self.node("ShaderNodeVectorMath", operation=op)
-        self.put(n.inputs[0], a)
-        if b is not None:
-            self.put(n.inputs[1], b)
-        if scale is not None:
-            self.put(n.inputs["Scale"], scale)
-        return n.outputs["Value"] if op in {"DOT_PRODUCT", "LENGTH"} else n.outputs["Vector"]
-
-    def join(self, x, y=0.0, z=0.0):
-        n = self.node("ShaderNodeCombineXYZ")
-        for i, v in enumerate((x, y, z)):
-            self.put(n.inputs[i], v)
-        return n.outputs[0]
-
-    def blur(self, img, sx, sy):
-        n = self.node("CompositorNodeBlur")
-        self.t.links.new(img, n.inputs["Image"])
-        self.put(n.inputs["Size"], self.join(sx, sy))
-        _menu(n, "Type", "Gaussian")
-        return n.outputs[0]
+GROUPS = "compositing_node_group" in bpy.types.Scene.bl_rna.properties      # from 5.0 the compositor of a scene is a node group
 
 
-def _menu(n, name, value):
-    if name in n.inputs:
-        try:
-            n.inputs[name].default_value = value
-        except TypeError:
-            pass
-
-
-def _value(m, name, neutral, path=""):
-    n = m.node("ShaderNodeValue", name)
-    n.name = name
-    out = n.outputs[0]
-    out.default_value = neutral
-    d = out.driver_add("default_value").driver
-    d.expression = "v"
-    v = d.variables.new()
-    v.name = "v"
-    v.type = "CONTEXT_PROP"
-    t = v.targets[0]
-    t.context_property = "ACTIVE_SCENE"
-    t.data_path = path or f'["{HOST}"]["{name}"]'
-    t.use_fallback_value = True
-    t.fallback_value = neutral
-    return out
+def _style():
+    """Which kind of nodes this Blender has."""
+    return "older" if older.needed() else "" if GROUPS else "4.5"
 
 
 def _find_group():
@@ -111,49 +47,48 @@ def make_group():
     g[TAG] = "look"
     g.interface.new_socket("Image", in_out="INPUT", socket_type="NodeSocketColor")
     g.interface.new_socket("Image", in_out="OUTPUT", socket_type="NodeSocketColor")
-    m = _Maker(g)
-    src = m.node("NodeGroupInput").outputs[0]
-    v = {n: _value(m, n, d) for n, d in zip(NAMES, NEUTRAL)}
+    _fill(g)
+    return g
+
+
+def remake():
+    """A file from another Blender version gets its group made again. Returns True when that was needed."""
+    g = _find_group()
+    if not g or g.get("style", "") == _style():
+        return False
+    g.nodes.clear()
+    _fill(g)
+    return True
+
+
+def _fill(g):
+    if _style():
+        g["style"] = _style()
+    elif "style" in g:
+        del g["style"]
+    m = older.Older(g) if older.needed() else Maker(g)
+    src = m.start(m.node("NodeGroupInput").outputs[0])
+    v = {n: m.value(n, d, path(n)) for n, d in zip(NAMES, NEUTRAL)}
 
     # tape: every line sits a little to the side of the next one, most at the bottom where the tape head switches
-    grid = m.node("CompositorNodeImageCoordinates")
-    m.put(grid.inputs[0], src)
-    low = m.node("ShaderNodeSeparateXYZ")
-    m.put(low.inputs[0], grid.outputs["Normalized"])
-    line = m.math("MULTIPLY", low.outputs[1], TAPE_LINES)
-    now = m.math("MULTIPLY", m.node("CompositorNodeSceneTime").outputs["Frame"], 3.173)
-    foot = m.math("MAXIMUM", m.math("SUBTRACT", 1.0, m.math("DIVIDE", low.outputs[1], 0.035)), 0.0)
+    across, low, _ = m.xyz(m.place(src))
+    line = m.math("MULTIPLY", low, TAPE_LINES)
+    now = m.math("MULTIPLY", m.node("CompositorNodeSceneTime").outputs["Frame"], SPEED)
+    foot = m.math("MAXIMUM", m.math("SUBTRACT", 1.0, m.math("DIVIDE", low, 0.035)), 0.0)
     # a torn band that wanders up the picture
-    away = m.math("ABSOLUTE", m.math("SUBTRACT", low.outputs[1], m.math("FRACT", m.math("ADD", m.math("MULTIPLY", now, 0.0041), 0.55))))
+    away = m.math("ABSOLUTE", m.math("SUBTRACT", low, m.math("FRACT", m.math("ADD", m.math("MULTIPLY", now, 0.0041), 0.55))))
     band = m.math("MAXIMUM", m.math("SUBTRACT", 1.0, m.math("DIVIDE", away, 0.03)), 0.0)
     row = m.math("FLOOR", line)
-    jump = _wave(m, m.join(m.math("MULTIPLY", row, 7.31), now), 0.9)          # its own for every line, so nothing bends like rubber
-    fine, slow = _wave(m, m.join(line, now), 0.5), _wave(m, m.join(m.math("DIVIDE", line, 40.0), now), 1.0)
-    tall = m.node("ShaderNodeSeparateXYZ")
-    box = m.node("CompositorNodeImageInfo")
-    m.put(box.inputs[0], src)
-    m.put(tall.inputs[0], box.outputs["Dimensions"])
+    jump = m.by_row(row, now)          # its own for every line, so nothing bends like rubber
+    fine, slow = m.by_line(line, TAPE_LINES, now, 1, 0.5), m.by_line(line, TAPE_LINES, now, 40.0, 1.0)
     push = m.math("ADD", m.math("ADD", m.math("MULTIPLY", fine, 0.0065), m.math("MULTIPLY", slow, 0.006)),
                   m.math("ADD", m.math("MULTIPLY", foot, m.math("ADD", 0.05, m.math("MULTIPLY", fine, 0.10))),
                          m.math("MULTIPLY", m.math("MULTIPLY", band, jump), 0.014)))
-    shift = m.node("CompositorNodeDisplace", "Uneven tape lines")
-    m.put(shift.inputs["Image"], src)
-    m.put(shift.inputs["Displacement"], m.join(m.math("MULTIPLY", m.math("MULTIPLY", push, v["tape"]), tall.outputs[1])))
-    _menu(shift, "Extension X", "Extend")
-    _menu(shift, "Extension Y", "Extend")
+    seen = m.seen_height(src)
+    img = m.sideways(src, m.math("MULTIPLY", m.math("MULTIPLY", push, v["tape"]), seen), across, low, v["tape"])
 
-    lens = m.node("CompositorNodeLensdist", "Lens bend and colour fringe")
-    m.put(lens.inputs["Image"], shift.outputs[0])
-    m.put(lens.inputs["Distortion"], v["bend"])
-    m.put(lens.inputs["Dispersion"], v["fringe"])
-    lens.inputs["Fit"].default_value = True
-    img = lens.outputs[0]
-
-    info = m.node("CompositorNodeImageInfo")
-    m.put(info.inputs[0], img)
-    dims = m.node("ShaderNodeSeparateXYZ")
-    m.put(dims.inputs[0], info.outputs["Dimensions"])
-    height = dims.outputs[1]
+    bent = img = m.lens(img, v["bend"], v["fringe"])
+    height = m.height(img)
     alpha = m.node("CompositorNodeSeparateColor")
     m.put(alpha.inputs[0], img)
     alpha = alpha.outputs["Alpha"]
@@ -161,44 +96,35 @@ def make_group():
     # Blender's blur does nothing below 2 pixels. Smaller ones use 2 pixels and less of it, so a small preview looks like the final size.
     # soft lens
     size = m.math("MULTIPLY", m.math("MULTIPLY", v["soft"], 0.0085), height)
-    wide = m.math("MAXIMUM", size, 2.0)
     part = m.math("MINIMUM", m.math("POWER", m.math("DIVIDE", size, 2.0), 2.0), 1.0)
-    img = m.vec("ADD", m.vec("SCALE", img, scale=m.math("SUBTRACT", 1.0, part)), m.vec("SCALE", m.blur(img, wide, wide), scale=part))
+    img = m.mix(img, m.blur(img, height, 0.0085, least=2.0, by=("soft", v["soft"])), part)
     # tape colour: the colour is smeared sideways, the brightness stays. A bright spot counts no more than white, or it would
     # throw a hard coloured ring around itself
     # from here on everything works on the picture as bright as it is seen, so a scene that is set darker or brighter with Blender's
     # own Exposure gets the same look. The end of the group takes it out again
-    level = m.math("POWER", 2.0, _value(m, "exposure", 0.0, "view_settings.exposure"))
+    level = m.math("POWER", 2.0, m.value("exposure", 0.0, "view_settings.exposure"))
     img = m.vec("SCALE", img, scale=level)
-    side = m.math("MULTIPLY", m.math("MULTIPLY", v["smear"], 0.05), height)
-    luma = (0.2126, 0.7152, 0.0722)
-    light = m.vec("DOT_PRODUCT", img, luma)
-    wide = m.blur(m.vec("SCALE", img, scale=m.math("DIVIDE", 1.0, m.math("MAXIMUM", light, 1.0))), side, m.math("MULTIPLY", side, 0.08))
-    smeared = m.vec("SCALE", wide, scale=m.math("DIVIDE", light, m.math("MAXIMUM", m.vec("DOT_PRODUCT", wide, luma), 1e-6)))
+    light = m.light(img)
+    wide = m.blur(m.vec("SCALE", img, scale=m.math("DIVIDE", 1.0, m.math("MAXIMUM", light, 1.0))), height, 0.05, flat=0.08, by=("smear", v["smear"]))
+    smeared = m.vec("SCALE", wide, scale=m.math("DIVIDE", light, m.math("MAXIMUM", m.light(wide), 1e-6)))
     # crisp edges, worked out on square roots so bright spots do not get black rings
     root = m.vec("MAXIMUM", smeared, (0.0, 0.0, 0.0))
-    root = m.vec("POWER", root, (0.5, 0.5, 0.5)) if _has_vector_power() else m.join(*(m.math("SQRT", c) for c in _xyz(m, root)))
+    root = m.root(root)
     near = m.math("MULTIPLY", 0.0016, height)
     part = m.math("MINIMUM", m.math("DIVIDE", near, 2.0), 1.0)
-    near = m.math("MAXIMUM", near, 2.0)
-    edge = m.vec("SUBTRACT", root, m.blur(root, near, near))
-    root = m.vec("MAXIMUM", m.vec("ADD", root, m.vec("SCALE", edge, scale=m.math("MULTIPLY", m.math("MULTIPLY", v["crisp"], part), 1.1))), (0.0, 0.0, 0.0))
-    rgb = m.vec("MULTIPLY", root, root)
+    root = m.away(root, m.blur(root, height, 0.0016, least=2.0), m.math("MULTIPLY", m.math("MULTIPLY", v["crisp"], part), 1.1))
+    rgb = m.square(m.vec("MAXIMUM", root, (0.0, 0.0, 0.0)))
 
     # darker towards the corners
-    at = m.node("CompositorNodeImageCoordinates")
-    m.put(at.inputs[0], lens.outputs[0])
-    pos = m.vec("SUBTRACT", at.outputs["Normalized"], (0.5, 0.5, 0.0))
+    pos = m.vec("SUBTRACT", m.place(bent), (0.5, 0.5, 0.0))
     r2 = m.math("MULTIPLY", m.vec("DOT_PRODUCT", pos, pos), 2.0)
     rgb = m.vec("SCALE", rgb, scale=m.math("POWER", m.math("SUBTRACT", 1.0, v["edges"]), m.math("POWER", r2, 1.3)))
 
     # colour
     rgb = m.vec("MULTIPLY", rgb, m.join(v["red"], v["green"], v["blue"]))
-    grey = m.vec("DOT_PRODUCT", rgb, luma)
-    grey = m.join(grey, grey, grey)
-    rgb = m.vec("ADD", grey, m.vec("SCALE", m.vec("SUBTRACT", rgb, grey), scale=v["saturation"]))
+    rgb = m.saturation(rgb, v["saturation"])
     rgb = m.vec("MAXIMUM", rgb, (0.0, 0.0, 0.0))
-    rgb = m.join(*(m.math("MULTIPLY", m.math("POWER", m.math("DIVIDE", c, 0.18), v["contrast"]), 0.18) for c in _xyz(m, rgb)))
+    rgb = m.contrast(rgb, v["contrast"])
     up = m.math("MULTIPLY", v["fade"], 0.035)
     rgb = m.vec("ADD", rgb, m.join(up, up, up))
 
@@ -206,69 +132,35 @@ def make_group():
     time = m.node("CompositorNodeSceneTime").outputs["Frame"]
     wide = m.math("MULTIPLY", v["grain_size"], height)
     cell = m.math("DIVIDE", 1.0, m.math("MAXIMUM", wide, 0.35))
-    grain = m.math("MULTIPLY", v["grain"], m.math("MINIMUM", wide, 1.0))      # grains smaller than a pixel melt together
-    pat = m.node("ShaderNodeTexNoise", "Grain", noise_dimensions="4D")
-    m.put(pat.inputs["Vector"], m.vec("SCALE", at.outputs["Pixel"], scale=cell))
-    m.put(pat.inputs["W"], m.math("MULTIPLY", time, 7.317))
-    pat.inputs["Scale"].default_value = 0.71
-    pat.inputs["Detail"].default_value = 1.0
-    one = m.math("SUBTRACT", pat.outputs[0], 0.5)
-    many = m.vec("SUBTRACT", pat.outputs["Color"], (0.5, 0.5, 0.5))
+    grain = m.math("MULTIPLY", v["grain"], m.math("MINIMUM", m.math("MULTIPLY", v["grain_size"], seen), 1.0))      # grains smaller than a pixel melt together
+    one, many = m.grain(bent, cell, time)
     plain = m.join(one, one, one)
     noise = m.vec("ADD", plain, m.vec("SCALE", m.vec("SUBTRACT", many, plain), scale=v["grain_color"]))
     stops = m.vec("SCALE", noise, scale=m.math("MULTIPLY", grain, 4.0))
-    rgb = m.join(*(m.math("MULTIPLY", c, m.math("POWER", 2.0, s)) for c, s in zip(_xyz(m, rgb), _xyz(m, stops))))
+    rgb = m.brighter(rgb, stops)
     rgb = m.vec("ADD", rgb, m.vec("SCALE", noise, scale=m.math("MULTIPLY", grain, 0.03)))
     rgb = m.vec("MAXIMUM", rgb, (0.0, 0.0, 0.0))
 
     # tape: noise in long flat streaks, a few white dropouts, a noisy band and a torn strip at the bottom
-    wide = m.math("DIVIDE", m.math("MULTIPLY", low.outputs[0], TAPE_LINES), 110.0)          # long, so they never cross into a weave
-    streak = _wave(m, m.join(wide, line, now), 0.9)
+    streak = m.streaks(across, line, TAPE_LINES, now)
     rgb = m.vec("SCALE", rgb, scale=m.math("POWER", 2.0, m.math("MULTIPLY", streak, m.math("MULTIPLY", v["tape"], m.math("ADD", m.math("ADD", 0.6, foot), m.math("MULTIPLY", band, 2.0))))))
-    drop = _wave(m, m.join(m.math("MULTIPLY", wide, 3.0), m.math("ADD", m.math("MULTIPLY", row, 5.37), 91.7), now), 0.9)
+    drop = m.specks(across, row, TAPE_LINES, now, 3.0, 91.7)
     need = m.math("SUBTRACT", 0.37, m.math("ADD", m.math("MULTIPLY", foot, 0.25), m.math("MULTIPLY", band, 0.10)))
     white = m.math("MULTIPLY", m.math("MINIMUM", m.math("MAXIMUM", m.math("MULTIPLY", m.math("SUBTRACT", drop, need), 8.0), 0.0), 1.0),
                    m.math("MULTIPLY", v["tape"], 0.55))
     # the band is a storm of short broken specks, long and short ones on top of each other, so it hides the picture and never bends it
-    at_row = m.math("ADD", m.math("MULTIPLY", row, 5.37), 17.3)
-    spot = m.math("ADD", _wave(m, m.join(m.math("MULTIPLY", wide, 14.0), at_row, now), 0.9),
-                  m.math("MULTIPLY", _wave(m, m.join(m.math("MULTIPLY", wide, 70.0), at_row, now), 0.9), 0.8))
+    spot = m.math("ADD", m.specks(across, row, TAPE_LINES, now, 14.0, 17.3), m.math("MULTIPLY", m.specks(across, row, TAPE_LINES, now, 70.0, 17.3), 0.8))
     spot = m.math("MULTIPLY", m.math("SUBTRACT", spot, m.math("SUBTRACT", 0.42, m.math("MULTIPLY", band, 0.42))), 3.5)
     spot = m.math("MULTIPLY", m.math("MULTIPLY", m.math("MINIMUM", m.math("MAXIMUM", spot, 0.0), 1.0), m.math("MINIMUM", m.math("MULTIPLY", band, 4.0), 1.0)),
                   m.math("MULTIPLY", v["tape"], 0.9))
     white = m.math("ADD", white, spot)
     rgb = m.vec("ADD", rgb, m.join(white, white, white))
     rgb = m.vec("SCALE", rgb, scale=m.math("DIVIDE", 1.0, level))
+    if older.own_warmth():
+        rgb = older.warm(m, rgb, [v[n] for n in older.WARMTH])
 
     # see-through renders stay see-through
-    red, green, blue = _xyz(m, rgb)
-    pack = m.node("CompositorNodeCombineColor")
-    limit = m.math("MINIMUM", m.math("MAXIMUM", alpha, 0.0), 1.0)
-    seen = m.math("GREATER_THAN", alpha, 0.0)
-    for i, c in enumerate((red, green, blue)):
-        m.put(pack.inputs[i], m.math("MULTIPLY", c, seen))
-    m.put(pack.inputs["Alpha"], limit)
-    m.t.links.new(pack.outputs[0], m.node("NodeGroupOutput").inputs[0])
-    return g
-
-
-def _wave(m, at, scale):
-    """Smooth noise between about -0.5 and 0.5."""
-    n = m.node("ShaderNodeTexNoise", noise_dimensions="3D")
-    m.put(n.inputs["Vector"], at)
-    n.inputs["Scale"].default_value = scale
-    n.inputs["Detail"].default_value = 0.0
-    return m.math("SUBTRACT", n.outputs[0], 0.5)
-
-
-def _has_vector_power():
-    return "POWER" in bpy.types.ShaderNodeVectorMath.bl_rna.properties["operation"].enum_items
-
-
-def _xyz(m, vec):
-    n = m.node("ShaderNodeSeparateXYZ")
-    m.put(n.inputs[0], vec)
-    return n.outputs[0], n.outputs[1], n.outputs[2]
+    m.t.links.new(m.finish(rgb, alpha), m.node("NodeGroupOutput").inputs[0])
 
 
 # ---------------------------------------------------------------- in and out of the user's compositor
@@ -276,17 +168,23 @@ def _ours(tree):
     return [n for n in tree.nodes if n.type == "GROUP" and n.node_tree and n.node_tree.get(TAG) == "look"]
 
 
-def _output(tree):
+def _outputs(tree):
+    """The sockets that the picture goes into. Blender 4 does not tell which of several Composite nodes is used, so there it is all of them."""
+    if not GROUPS:
+        ends = [n.inputs["Image"] for n in tree.nodes if n.type == "COMPOSITE"]
+        return [e for e in ends if e.is_linked] or ends[:1]
     outs = [n for n in tree.nodes if n.type == "GROUP_OUTPUT"]
     node = next((n for n in outs if n.is_active_output), outs[0] if outs else None)
     if not node:
-        return None
+        return []
     colors = [s for s in node.inputs if s.type == "RGBA"]
-    return next((s for s in colors if s.name == "Image"), colors[0] if colors else None)
+    return [s for s in colors if s.name == "Image"][:1] or colors[:1]
 
 
-def put_in(scene):
-    """Adds the look in front of the output. Returns a message when that is not possible."""
+def _own_tree(scene):
+    """The compositor of this scene, made when there is none."""
+    if not GROUPS:
+        return _switch_on(scene)
     tree = scene.compositing_node_group
     if tree is None:
         tree = bpy.data.node_groups.new("CamFX Compositor", "CompositorNodeTree")
@@ -297,26 +195,91 @@ def put_in(scene):
         end.location = (600, 0)
         tree.links.new(layers.outputs["Image"], end.inputs[0])
         scene.compositing_node_group = tree
+    return tree
+
+
+def _switch_on(scene):
+    """Blender 4: a scene can have nodes that are switched off. Those must not start to work on the picture, so the look then gets
+    the plain render, and _switch_off joins the user's nodes again."""
+    tree = scene.node_tree
+    if scene.use_nodes and tree:
+        return tree
+    if tree and (_ours(tree) or tree.get(TAG)):
+        scene.use_nodes = True
+        return tree
+    fresh = not tree or not tree.nodes
+    scene.use_nodes = True
+    tree = scene.node_tree
+    if fresh:
+        if not tree.nodes:
+            layers, end = tree.nodes.new("CompositorNodeRLayers"), tree.nodes.new("CompositorNodeComposite")
+            end.location = (600, 0)
+            tree.links.new(layers.outputs["Image"], end.inputs["Image"])
+        tree[TAG], tree["cfx_nodes"] = "tree", len(tree.nodes)
+        return tree
+    ends = _outputs(tree)
+    layers = tree.nodes.new("CompositorNodeRLayers")
+    layers.scene, layers[TAG], layers.label = scene, "off", "CamFX Render"
+    for end in ends:
+        if end.is_linked:
+            a = end.links[0].from_socket
+            end.node["cfx_was"] = [a.node.name, a.identifier]
+        else:
+            end.node["cfx_was"] = ["", ""]
+        layers.location = (end.node.location.x - 500, end.node.location.y - 160)
+        tree.links.new(layers.outputs["Image"], end)
+    if not ends:
+        tree.nodes.remove(layers)
+    return tree
+
+
+def _switch_off(scene):
+    """Blender 4: the nodes of the scene as they were. What the user built on top since then stays, and stays on."""
+    tree = scene.node_tree
+    if tree.get(TAG) == "tree":
+        if len(tree.nodes) == tree.get("cfx_nodes"):
+            scene.use_nodes = False
+        del tree[TAG], tree["cfx_nodes"]
+    mine = [n for n in tree.nodes if n.get(TAG) == "off"]
+    for n in mine:
+        ends = [l.to_socket for l in n.outputs["Image"].links]
+        if ends and all(e.node.get("cfx_was") for e in ends):
+            scene.use_nodes = False
+        tree.nodes.remove(n)
+    for n in tree.nodes if mine else ():
+        was = n.get("cfx_was")
+        if was:
+            a = tree.nodes.get(was[0])
+            a = next((s for s in a.outputs if s.identifier == was[1]), None) if a else None
+            if a and not n.inputs["Image"].is_linked:
+                tree.links.new(a, n.inputs["Image"])
+            del n["cfx_was"]
+
+
+def put_in(scene):
+    """Adds the look in front of the output. Returns a message when that is not possible."""
+    tree = _own_tree(scene)
     if tree.library:
         return "Look not added: your compositor is linked from another file"
-    end = _output(tree)
-    if not end:
+    ends = _outputs(tree)
+    if not ends:
         return "Look not added: your compositor has no image output"
     mine = _ours(tree)
-    if mine and end.is_linked and end.links[0].from_node in mine and mine[0].inputs[0].is_linked:
+    if mine and all(e.is_linked and e.links[0].from_node in mine and e.links[0].from_node.inputs[0].is_linked for e in ends):
         return ""
     for n in mine:
         _bridge(tree, n)
-    if not end.is_linked:
+    if not any(e.is_linked for e in ends):
         return "Look not added: nothing is connected to your compositor output"
-    src = end.links[0].from_socket
-    n = tree.nodes.new("CompositorNodeGroup")
-    n.node_tree = make_group()
-    n.name = n.label = GROUP
-    n.location = (end.node.location.x - 200, end.node.location.y - 160)
-    n.select = False
-    tree.links.new(src, n.inputs[0])
-    tree.links.new(n.outputs[0], end)
+    for end in ends:
+        src = end.links[0].from_socket
+        n = tree.nodes.new("CompositorNodeGroup")
+        n.node_tree = make_group()
+        n.name = n.label = GROUP
+        n.location = (end.node.location.x - 200, end.node.location.y - 160)
+        n.select = False
+        tree.links.new(src, n.inputs[0])
+        tree.links.new(n.outputs[0], end)
     return ""
 
 
@@ -334,20 +297,30 @@ def take_out(scene):
     host = scene.get(HOST)
     if host is not None:
         del scene[HOST]
-        if isinstance(host, bpy.types.Object) and host.get(TAG) and host.users == 0:
+        # a file from before 5.0 counts one user too many
+        if isinstance(host, bpy.types.Object) and host.get(TAG) and (host.users == 0 or not host.users_collection and all(s.get(HOST) != host for s in bpy.data.scenes)):
             _drop_host(host)
-    used = {s.compositing_node_group for s in bpy.data.scenes if s.get(HOST) and s.compositing_node_group}
-    for tree in [t for t in bpy.data.node_groups if t.bl_idname == "CompositorNodeTree" and not t.library and t not in used]:
-        for n in _ours(tree):
-            _bridge(tree, n)
-        if tree.get(TAG) == "tree" and len(tree.nodes) == 2:
-            for s in bpy.data.scenes:
-                if s.compositing_node_group == tree:
-                    s.compositing_node_group = None
-            bpy.data.node_groups.remove(tree)
+    if GROUPS:
+        used = {s.compositing_node_group for s in bpy.data.scenes if s.get(HOST) and s.compositing_node_group}
+        for tree in [t for t in bpy.data.node_groups if t.bl_idname == "CompositorNodeTree" and not t.library and t not in used]:
+            for n in _ours(tree):
+                _bridge(tree, n)
+            if tree.get(TAG) == "tree" and len(tree.nodes) == tree.get("cfx_nodes", 2):
+                for s in bpy.data.scenes:
+                    if s.compositing_node_group == tree:
+                        s.compositing_node_group = None
+                bpy.data.node_groups.remove(tree)
+    else:
+        for s in [s for s in bpy.data.scenes if s.node_tree and not s.library and not s.get(HOST)]:
+            mine = _ours(s.node_tree)
+            for n in mine:
+                _bridge(s.node_tree, n)
+            if mine or s.node_tree.get(TAG):
+                _switch_off(s)
     g = _find_group()
     if g and g.users == 0:
         bpy.data.node_groups.remove(g)
+        older.drop_textures()
 
 
 def _drop_host(host):
@@ -381,7 +354,7 @@ def write(scene, rows):
             act[TAG] = 1
         now = scene.frame_current
         for i, n in enumerate(NAMES):
-            fc = act.fcurve_ensure_for_datablock(host, f'["{n}"]')
+            fc = curves.ensure(act, host, f'["{n}"]')
             fc.keyframe_points.clear()
             fc.keyframe_points.add(len(rows))
             for kp, (frame, vals) in zip(fc.keyframe_points, rows):

@@ -126,6 +126,10 @@ def on_load(*_):
     _later.clear()
     _used.clear()
     look._closed.clear()
+    if look.remake():           # saved by another Blender version
+        for s in bpy.data.scenes:
+            for cam in scene_state.live_cams(s):
+                rig.refresh(cam, s, full=False)
 
 
 @persistent

@@ -49,7 +49,7 @@ def start(context, cam):
         fx.shutter = fx.shutter0 = 2 * fps
         fx.motion_blur = False
         v = scene.view_settings
-        fx.warmth = v.white_balance_temperature if v.use_white_balance else 6500
+        fx.warmth = v.white_balance_temperature if getattr(v, "use_white_balance", False) else 6500
         fx.pull_start = scene.frame_start
     rig.set_subject(cam, obs)
     rig.judge(cam, scene, guessed=not any(o.select_get() for o in obs))
