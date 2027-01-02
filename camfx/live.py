@@ -126,6 +126,7 @@ def on_load(*_):
     _later.clear()
     _used.clear()
     look._closed.clear()
+    look._turned.clear()
     if look.remake():           # saved by another Blender version
         for s in bpy.data.scenes:
             for cam in scene_state.live_cams(s):
@@ -135,7 +136,7 @@ def on_load(*_):
 @persistent
 def before_undo(*_):
     _used.clear()
-    _used.update({s.session_uid: s.camfx.views for s in bpy.data.scenes if s.camfx.owner})
+    _used.update({s.session_uid: (s.camfx.views, s.camfx.views_own) for s in bpy.data.scenes if s.camfx.owner})
 
 
 @persistent
@@ -145,8 +146,8 @@ def after_undo(*_):
         was = s.session_uid in _used
         if s.camfx.owner and not was:
             look.open_views(s)
-        elif was and not s.camfx.owner and _used[s.session_uid]:
-            look.close_views(s)
+        elif was and not s.camfx.owner and _used[s.session_uid][0]:
+            look.close_views(s, _used[s.session_uid][1])
 
 
 HOOKS = (("depsgraph_update_post", on_update), ("frame_change_pre", on_frame), ("render_init", on_frame), ("load_post", on_load),

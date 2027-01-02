@@ -215,6 +215,8 @@ class CAMFX_PG_scene(bpy.types.PropertyGroup):
     note: StringProperty()
     cuts: StringProperty()
     views: BoolProperty()
+    views_own: StringProperty()
+    hidden: BoolProperty()
 
 
 CLASSES = (CAMFX_PG_link, CAMFX_PG_move, CAMFX_PG_camera, CAMFX_PG_scene)

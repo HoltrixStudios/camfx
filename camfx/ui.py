@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import bpy
-from . import look, moves, ops, rig
+from . import look, moves, ops, rig, scene_state
 from .cameras import CAMERAS
 
 ICONS = {k[0]: k[3] for k in moves.KINDS}
@@ -46,6 +46,11 @@ class CAMFX_PT_main(_Side, bpy.types.Panel):
         for note in (fx.note, context.scene.camfx.note):
             for i, line in enumerate(_wrap(note, 36) if note else ()):
                 col.label(text=line, icon="INFO" if i == 0 else "BLANK1")
+        why = look.missing(context.space_data) if scene_state.wants_look(fx) and not context.scene.camfx.hidden else ""
+        if why:
+            box = col.box().column()
+            box.label(text=why, icon="INFO")
+            box.operator("camfx.show_look", icon="SHADING_RENDERED")
         r = context.scene.render
         if fx.preset in CAMERAS:
             col.label(text=f"{CAMERAS[fx.preset]['name']}, {r.resolution_x} x {r.resolution_y}")

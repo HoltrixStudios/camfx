@@ -83,10 +83,10 @@ class CAMFX_OT_apply(_Op, bpy.types.Operator):
         start(context, cam)
         fx = cam.camfx
         c = CAMERAS[fx.pick]
-        if first and not look.showing():
-            for s in look.views():
-                s.use_compositor = "CAMERA"
-                scene.camfx.views = True
+        if first and not scene.camfx.hidden:
+            look.switch_on(scene)
+            if context.area and context.area.type == "VIEW_3D":
+                look.turn(context.space_data, scene)
         data = rig.user_data(cam)
         with rig.quiet():
             fx.preset = fx.pick
@@ -115,8 +115,6 @@ class CAMFX_OT_apply(_Op, bpy.types.Operator):
             self.report({"INFO"}, fx.note)
         elif scene.camfx.note:
             self.report({"WARNING"}, scene.camfx.note)
-        elif context.area and context.area.type == "VIEW_3D" and context.space_data.shading.type in {"WIREFRAME", "SOLID"}:
-            self.report({"INFO"}, "Switch to Rendered view to see the look")
         return {"FINISHED"}
 
 
@@ -147,6 +145,8 @@ class CAMFX_OT_remove(_Op, bpy.types.Operator):
         if rig.is_copy(cam):
             rig.adopt(cam, context.scene)
         rig.remove(cam)
+        if not scene_state.live_cams(context.scene):
+            look.turn_back()
         context.view_layer.update()
         return {"FINISHED"}
 
@@ -351,7 +351,21 @@ class CAMFX_OT_view_look(bpy.types.Operator):
         on = look.showing()
         for s in look.views():
             s.use_compositor = "DISABLED" if on else "CAMERA"
-        context.scene.camfx.views = not on
+        context.scene.camfx.views, context.scene.camfx.hidden = not on, on
+        return {"FINISHED"}
+
+
+class CAMFX_OT_show_look(bpy.types.Operator):
+    bl_idname = "camfx.show_look"
+    bl_label = "Show the Look"
+    bl_description = "Look through the camera in this view, with the grain, sharpness, colour and bend of your camera"
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.type == "VIEW_3D"
+
+    def execute(self, context):
+        look.turn(context.space_data, context.scene)
         return {"FINISHED"}
 
 
@@ -369,4 +383,4 @@ class CAMFX_OT_refresh(_Op, bpy.types.Operator):
 
 
 CLASSES = (CAMFX_OT_apply, CAMFX_OT_remove, CAMFX_OT_move_apply, CAMFX_OT_move_after, CAMFX_OT_move_remove, CAMFX_OT_subject, CAMFX_OT_focus,
-           CAMFX_OT_view_look, CAMFX_OT_refresh)
+           CAMFX_OT_view_look, CAMFX_OT_show_look, CAMFX_OT_refresh)

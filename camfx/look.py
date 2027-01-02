@@ -3,6 +3,7 @@
 
 Inside the group every number is read from a hidden object that belongs to the scene, so one group serves several scenes and
 several cameras, and a cut on the timeline changes the look on the same frame."""
+import json
 import math
 import bpy
 from . import curves, older
@@ -366,12 +367,16 @@ def write(scene, rows):
 
 
 # ---------------------------------------------------------------- viewport
-def views():
-    wm = bpy.context.window_manager
-    for win in wm.windows if wm else ():
-        for area in win.screen.areas:
+def _views():
+    """Every 3D view with its name, in all workspaces: the look has to be there as well after a change to Shading or Animation."""
+    for screen in bpy.data.screens:
+        for i, area in enumerate(screen.areas):
             if area.type == "VIEW_3D":
-                yield area.spaces.active.shading
+                yield f"{screen.name}|{i}", area.spaces.active.shading
+
+
+def views():
+    return [s for _name, s in _views()]
 
 
 def showing():
@@ -382,8 +387,58 @@ def showing():
 _closed = {}
 
 
-def close_views(scene):
-    mine = [s for s in views() if s.use_compositor == "CAMERA"]
+def switch_on(scene):
+    """Shows the look in every 3D view that has the compositor off. Views where the user had it on are remembered and stay on after Remove."""
+    off = [s for s in views() if s.use_compositor == "DISABLED"]
+    if not off:
+        return
+    if not scene.camfx.views:
+        scene.camfx.views_own = json.dumps([name for name, s in _views() if s.use_compositor == "CAMERA"])
+        scene.camfx.views = True
+    for s in off:
+        s.use_compositor = "CAMERA"
+
+
+def missing(space):
+    """Why this 3D view cannot show the look, or nothing."""
+    if space is None or space.type != "VIEW_3D":
+        return ""
+    if space.shading.type in {"WIREFRAME", "SOLID"}:
+        return "Solid view can't show the look" if space.shading.type == "SOLID" else "Wireframe can't show the look"
+    if space.shading.use_compositor == "DISABLED":
+        return "The look is off in this view"
+    if space.region_3d and space.region_3d.view_perspective != "CAMERA" and space.shading.use_compositor == "CAMERA":
+        return "Look through the camera to see it"
+    return ""
+
+
+_turned = {}        # views CamFX took out of Solid, and what they were
+
+
+def turn(space, scene):
+    """Makes this 3D view show the look: through the camera, and a light mode in Cycles."""
+    sh = space.shading
+    if sh.type in {"WIREFRAME", "SOLID"}:
+        was = sh.type
+        sh.type = "MATERIAL" if scene.render.engine == "CYCLES" else "RENDERED"
+        _turned[sh.as_pointer()] = (was, sh.type)
+    if space.region_3d:
+        space.region_3d.view_perspective = "CAMERA"
+    scene.camfx.hidden = False
+    switch_on(scene)
+
+
+def turn_back():
+    for s in views():
+        was, now = _turned.get(s.as_pointer(), ("", ""))
+        if was and s.type == now:
+            s.type = was
+    _turned.clear()
+
+
+def close_views(scene, own=None):
+    own = json.loads((scene.camfx.views_own if own is None else own) or "[]")
+    mine = [s for name, s in _views() if s.use_compositor == "CAMERA" and name not in own]
     _closed[scene.session_uid] = {s.as_pointer() for s in mine}
     for s in mine:
         s.use_compositor = "DISABLED"

@@ -169,5 +169,5 @@ def release(cam, scene):
                 _set(scene, path, saved[path][0])
     look.take_out(scene)
     look.restore_views(scene)
-    for p in ("saved", "owner", "note", "cuts", "views"):
+    for p in ("saved", "owner", "note", "cuts", "views", "views_own", "hidden"):
         scene.camfx.property_unset(p)
