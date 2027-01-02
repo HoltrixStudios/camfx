@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "camfx"
-version = "1.0.1"
+version = "1.0.2"
 name = "CamFX"
 tagline = "Camera presets, focus, exposure and one-click camera moves"
 maintainer = "Polyember"

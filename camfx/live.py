@@ -24,10 +24,10 @@ def _playing():
 
 def _flush():
     global _busy
+    if _rendering() or _playing():
+        return 0.25 if _later else None
     todo = list(_later)
     _later.clear()
-    if _rendering() or _playing():
-        return None
     _busy = True
     try:
         for cam_name, scene_name in todo:

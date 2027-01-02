@@ -119,8 +119,11 @@ def warms(fx):
 
 def _cuts(scene):
     """(first frame, camera) for every camera marker, or just the scene camera."""
-    marks = sorted((m.frame, m.camera) for m in scene.timeline_markers if m.camera) if any(m.camera for m in scene.timeline_markers) else []
-    return marks or [(None, scene.camera)]
+    marks = {}
+    for m in scene.timeline_markers:
+        if m.camera:
+            marks.setdefault(m.frame, m.camera)         # of two on the same frame Blender takes the first
+    return sorted(marks.items(), key=lambda x: x[0]) or [(None, scene.camera)]
 
 
 def sync_look(scene):
@@ -157,9 +160,10 @@ def release(cam, scene):
             sync_look(scene)
         return
     saved = _saved(scene)
+    own_size = user_size(scene)[0] == (scene.render.resolution_x, scene.render.resolution_y)       # asked before one side is back
     for path in PATHS:
         if path in saved and not animated(scene, path):
-            if path in PATHS[:2] and user_size(scene)[0] == (scene.render.resolution_x, scene.render.resolution_y):
+            if path in PATHS[:2] and own_size:
                 continue
             if _same(_get(scene, path), saved[path][1]):
                 _set(scene, path, saved[path][0])

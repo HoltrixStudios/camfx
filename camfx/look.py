@@ -32,7 +32,7 @@ GROUPS = "compositing_node_group" in bpy.types.Scene.bl_rna.properties      # fr
 
 def _style():
     """Which kind of nodes this Blender has."""
-    return "older" if older.needed() else "" if GROUPS else "4.5"
+    return "older" if older.needed() else "" if GROUPS else "4.5 alpha"      # another word here, and files with the nodes of before get new ones
 
 
 def _find_group():

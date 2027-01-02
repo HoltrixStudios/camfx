@@ -6,6 +6,8 @@ TAG = "cfx"
 HOST = "cfx_look"
 SPEED = 3.173           # how much the tape noise changes from frame to frame
 LUMA = (0.2126, 0.7152, 0.0722)
+# the lens node of Blender 4.5 fills in what is see-through, from 5.0 on it does not. For 4.2 to 4.4 see older.py
+FILLS = hasattr(bpy.types, "CompositorNodeImageCoordinates") and "compositing_node_group" not in bpy.types.Scene.bl_rna.properties
 
 
 def path(name):
@@ -142,6 +144,20 @@ class Maker:
         return self.xyz(n.outputs["Dimensions"])[0]
 
     def lens(self, img, bend, fringe):
+        out = self._lens(img, bend, fringe)
+        if not FILLS:
+            return out
+        # what is see-through goes through a lens of its own and is put back. The fringe takes red, green and blue from three places
+        alpha = self.node("CompositorNodeSeparateColor")
+        self.put(alpha.inputs[0], img)
+        alpha = alpha.outputs["Alpha"]
+        bent = self._lens(self.join(alpha, alpha, alpha), bend, fringe)
+        n = self.node("CompositorNodeSetAlpha", mode="REPLACE_ALPHA")
+        self.put(n.inputs["Image"], out)
+        self.put(n.inputs["Alpha"], self.vec("DOT_PRODUCT", bent, (0.25, 0.5, 0.25)))
+        return n.outputs[0]
+
+    def _lens(self, img, bend, fringe):
         n = self.node("CompositorNodeLensdist", "Lens bend and colour fringe")
         self.put(n.inputs["Image"], img)
         self.put(n.inputs["Distortion"], bend)
